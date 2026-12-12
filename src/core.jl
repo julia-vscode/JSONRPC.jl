@@ -903,7 +903,9 @@ function Base.flush(endpoint::JSONRPCEndpoint)
 
     token = CancellationTokens.get_token(endpoint.endpoint_cancellation_source)
 
-    while isready(endpoint.out_msg_queue)
+    # The writer takes the last message off the queue before writing it.
+    # It can yield in either write or flush on the underlying stream.
+    while isready(endpoint.out_msg_queue) || endpoint.write_started_at !== nothing
         istaskdone(endpoint.write_task) && break
         CancellationTokens.is_cancellation_requested(token) && break
         yield()
