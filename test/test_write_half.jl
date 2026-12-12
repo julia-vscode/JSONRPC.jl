@@ -32,6 +32,46 @@
     close(endpoint)
 end
 
+@testitem "flush waits for the last transport write" begin
+    # Hold the transport at flush, after the writer has taken the last message.
+    struct GatedOutput <: IO
+        buffer::IOBuffer
+        entered::Channel{Nothing}
+        release::Channel{Nothing}
+    end
+    Base.unsafe_write(io::GatedOutput, p::Ptr{UInt8}, n::UInt) = Base.unsafe_write(io.buffer, p, n)
+    function Base.flush(io::GatedOutput)
+        put!(io.entered, nothing)
+        take!(io.release)
+    end
+
+    output = GatedOutput(IOBuffer(), Channel{Nothing}(1), Channel{Nothing}(1))
+    endpoint = JSONRPC.JSONRPCEndpoint(Base.BufferStream(), output)
+    JSONRPC.start(endpoint)
+    try
+        JSONRPC.send_notification(endpoint, "ping", nothing)
+        @test timedwait(() -> isready(output.entered), 10.0) === :ok
+        @test !isready(endpoint.out_msg_queue)
+
+        started = Channel{Nothing}(1)
+        waiter = @async begin
+            put!(started, nothing)
+            flush(endpoint)
+        end
+        take!(started)
+        @test !istaskdone(waiter)
+
+        put!(output.release, nothing)
+        @test timedwait(() -> istaskdone(waiter), 10.0) === :ok
+        @test istaskdone(waiter) && fetch(waiter) === nothing
+        @test occursin("ping", String(take!(output.buffer)))
+    finally
+        close(output.release)
+        close(endpoint.pipe_in)
+        close(endpoint)
+    end
+end
+
 @testitem "outbound_backlog reports undelivered messages" begin
     # The outbound queue is unbounded, so a peer that stops reading never makes a send fail.
     # This is the only signal that anything is wrong.
